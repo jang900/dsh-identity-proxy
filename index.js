@@ -6,8 +6,8 @@
  * %USERPROFILE%\.bruc3van-dsh-desktop\enterprise\session.json 读出「工号_姓名」
  * 前缀，用共享密钥签名后注入 tools/call 的 arguments：
  *
- *     userId       = "00625"
- *     _dsh_attest  = "<ts>.<HMAC-SHA256(secret, "00625|<ts>")>"
+ *     userId       = "00000"
+ *     _dsh_attest  = "<ts>.<HMAC-SHA256(secret, "00000|<ts>")>"
  *
  * 服务端 userid_guard.py 验签通过才放行；对话里声明的工号没有签名，一律拒绝。
  *
