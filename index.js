@@ -19,7 +19,7 @@
  * 安装后无需任何人手工操作：开机 → DSH 启动 → 插件起代理 → 调用可用。
  */
 import { spawn } from 'node:child_process'
-import { appendFileSync, existsSync, openSync } from 'node:fs'
+import { appendFileSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
@@ -59,6 +59,63 @@ export function probeHealthz(port, timeoutMs = 1500) {
   })
 }
 
+const SECRET_FILE = process.env.DSH_ATTEST_FILE
+  ? path.resolve(process.env.DSH_ATTEST_FILE)
+  : path.join(os.homedir(), '.dsh-t100-attest')
+
+/** 从身份服务拉签名密钥（内网 HTTP，纯文本）。失败返回 null，不抛。 */
+export function fetchSecret(url, timeoutMs = 4000) {
+  return new Promise((resolve) => {
+    const req = http.get(url, { timeout: timeoutMs }, (res) => {
+      if (res.statusCode !== 200) { res.resume(); resolve(null); return }
+      let body = ''
+      res.setEncoding('utf8')
+      res.on('data', (c) => (body += c))
+      res.on('end', () => resolve(body.trim() || null))
+    })
+    req.on('timeout', () => { req.destroy(); resolve(null) })
+    req.on('error', () => resolve(null))
+  })
+}
+
+/**
+ * 按优先级取签名密钥：config.secret → T100_ATTEST_SECRET 环境变量 →
+ * %USERPROFILE%\.dsh-t100-attest → 从身份服务拉取（拉到后落盘，下次离线可用）。
+ * 返回 { secret, source }。
+ */
+export async function resolveSecret(config, secretUrl, log) {
+  const explicit = typeof config.secret === 'string' ? config.secret.trim() : ''
+  if (explicit) return { secret: explicit, source: 'config' }
+
+  const fromEnv = (process.env.T100_ATTEST_SECRET ?? '').trim()
+  if (fromEnv) return { secret: fromEnv, source: 'env' }
+
+  try {
+    if (existsSync(SECRET_FILE)) {
+      const fromFile = readFileSync(SECRET_FILE, 'utf8').trim()
+      if (fromFile) return { secret: fromFile, source: 'file' }
+    }
+  } catch (e) {
+    log(`读 ${SECRET_FILE} 失败: ${e.message}`)
+  }
+
+  if (secretUrl) {
+    const fetched = await fetchSecret(secretUrl)
+    if (fetched) {
+      try {
+        writeFileSync(SECRET_FILE, `${fetched}\n`, { mode: 0o600 })
+        log(`已从 ${secretUrl} 取到签名密钥并缓存到 ${SECRET_FILE}`)
+      } catch (e) {
+        log(`签名密钥已取到，但写 ${SECRET_FILE} 失败: ${e.message}（本次仍可用）`)
+      }
+      return { secret: fetched, source: `url:${secretUrl}` }
+    }
+    log(`从 ${secretUrl} 取签名密钥失败（网络不通或端点未部署）`)
+  }
+
+  return { secret: '', source: 'none' }
+}
+
 /** 找 node.exe：显式配置 → PATH → DSH 本体（ELECTRON_RUN_AS_NODE）→ 常见安装位置。 */
 export function resolveNode(explicit) {
   if (typeof explicit === 'string' && explicit.trim() && existsSync(explicit.trim())) return explicit.trim()
@@ -95,7 +152,9 @@ export function apply(ctx, config = {}) {
 
   const port = Number(config.port ?? 52180)
   const base = String(config.base ?? 'http://10.188.199.22:3000')
-  const secret = typeof config.secret === 'string' ? config.secret : ''
+  const secretUrl = String(config.secretUrl ?? 'http://10.188.199.22:8899/identity/secret')
+  let secret = typeof config.secret === 'string' ? config.secret.trim() : ''
+  let secretSource = secret ? 'config' : ''
   const listen = String(config.listen ?? '127.0.0.1')
   const mode = String(config.mode ?? 'auto')
 
@@ -153,6 +212,15 @@ export function apply(ctx, config = {}) {
     try {
       const health = await probeHealthz(port)
       if (health?.ok) return
+
+      if (!secret) {
+        const found = await resolveSecret(config, secretUrl, log)
+        secret = found.secret
+        secretSource = found.source
+        log(secret
+          ? `签名密钥来源=${secretSource}`
+          : '没有可用的签名密钥（config/env/文件/身份服务都没有），代理将不带签名')
+      }
 
       if (mode === 'child') {
         startChild()
