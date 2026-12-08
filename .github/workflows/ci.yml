@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Syntax check
+        run: npm run check
+
+      - name: Offline tests
+        run: npm test
+
+      - name: 安装包内容
+        run: |
+          npm pack --dry-run
+          npm pack --silent
+          echo "--- tarball ---"
+          tar -tzf ./*.tgz
+
+      - name: 确认仓库里没有密钥
+        run: |
+          if git ls-files | grep -E '(^|/)\.dsh-t100-attest$|^\.env$'; then
+            echo "::error::密钥文件被提交了，必须移除"
+            exit 1
+          fi
+          echo "ok"

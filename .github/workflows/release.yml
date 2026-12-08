@@ -1,0 +1,58 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Syntax check
+        run: npm run check
+
+      - name: Offline tests
+        run: npm test
+
+      - name: 版本一致性
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG=$(node -p "require('./package.json').version")
+          echo "tag = $TAG / package.json = $PKG"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then test "$TAG" = "$PKG"; fi
+
+      - name: Pack
+        run: |
+          npm pack
+          ls -l ./*.tgz
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: '*.tgz'
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+
+      - name: Summary
+        run: |
+          {
+            echo "### dsh-identity-proxy 已发布"
+            echo
+            echo "- 版本：$(node -p "require('./package.json').version")"
+            echo "- 安装包：\`$(ls *.tgz)\`"
+            echo
+            echo "安装后在 DSH 里用 \`plugin_manager install_bundle <本 release 的 .tgz 路径>\`，刷新页面。"
+            echo "代理默认监听 \`127.0.0.1:52180\`，签名密钥请放到 \`%USERPROFILE%\\.dsh-t100-attest\`，不要提交。"
+          } >> "$GITHUB_STEP_SUMMARY"

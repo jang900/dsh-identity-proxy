@@ -6,6 +6,10 @@
   "description": "Runs a local identity-injection proxy so every T100 MCP call carries a signed employee number taken from the DSH session.",
   "license": "UNLICENSED",
   "engines": { "node": ">=22" },
+  "scripts": {
+    "check": "node --check index.js && node --check lib/proxy.mjs",
+    "test": "node --test test/proxy.test.mjs"
+  },
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
