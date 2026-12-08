@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "T100 身份代理",
+    "description": "在本机拉起一个注入代理，把当前 DSH 登录人的工号签名后写进每次 T100 MCP 调用。身份只来自登录会话，不来自对话。",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "T100 identity proxy",
+    "description": "Runs a local proxy that signs the logged-in user's employee number into every T100 MCP call. Identity comes from the DSH session, never from the conversation.",
+    "detail": "docs/DETAIL.md"
+  }
+}
