@@ -2,7 +2,7 @@
  * dsh-identity-proxy —— 让「当前登录工号」自动跟着每次 T100 MCP 调用走。
  *
  * 为什么需要它：DSH 的 MCP 配置只能带静态 header，模型填的 userId 无法证明身份。
- * 这个插件在 DSH 启动时拉起一个本机代理（默认 127.0.0.1:52180），代理从
+ * 这个插件在 DSH 启动时把本地身份注入代理（默认 127.0.0.1:52180）跑起来，代理从
  * %USERPROFILE%\.bruc3van-dsh-desktop\enterprise\session.json 读出「工号_姓名」
  * 前缀，用共享密钥签名后注入 tools/call 的 arguments：
  *
@@ -11,14 +11,19 @@
  *
  * 服务端 userid_guard.py 验签通过才放行；对话里声明的工号没有签名，一律拒绝。
  *
- * 安装后无需任何人手工操作：开机 → DSH 启动 → 插件拉起代理 → 调用可用。
+ * 启动方式（config.mode，默认 auto）：
+ *   inprocess —— 直接在 DSH 的 Node 运行时里起 HTTP 服务（**不需要系统装 Node.js**，推荐）
+ *   child     —— 用 node.exe 子进程（需要系统 Node，或用 ELECTRON_RUN_AS_NODE 复用 DSH 本体）
+ *   auto      —— 先 inprocess，失败再 child
+ *
+ * 安装后无需任何人手工操作：开机 → DSH 启动 → 插件起代理 → 调用可用。
  */
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { appendFileSync, existsSync, openSync } from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PROXY_SCRIPT = path.join(HERE, 'lib', 'proxy.mjs')
@@ -35,25 +40,7 @@ function log(message) {
   }
 }
 
-/** 探测 node.exe：DSH 可能跑在 Electron 里，不能直接用 process.execPath。 */
-function resolveNode(explicit) {
-  if (typeof explicit === 'string' && explicit.trim() && existsSync(explicit.trim())) {
-    return explicit.trim()
-  }
-  try {
-    const out = execFileSync('where.exe', ['node'], { encoding: 'utf8', timeout: 5000 })
-    for (const line of out.replace(/\r\n/g, '\n').split('\n')) {
-      const p = line.trim()
-      if (p && /node\.exe$/i.test(p) && existsSync(p)) return p
-    }
-  } catch {
-    /* where.exe 不可用或没装 node */
-  }
-  if (/node(\.exe)?$/i.test(process.execPath)) return process.execPath
-  return null
-}
-
-function healthz(port, timeoutMs = 1200) {
+export function probeHealthz(port, timeoutMs = 1500) {
   return new Promise((resolve) => {
     const req = http.get({ host: '127.0.0.1', port, path: '/healthz', timeout: timeoutMs }, (res) => {
       let body = ''
@@ -63,13 +50,37 @@ function healthz(port, timeoutMs = 1200) {
         try {
           resolve(JSON.parse(body))
         } catch {
-          resolve({ ok: res.statusCode === 200 })
+          resolve(res.statusCode === 200 ? { ok: true } : null)
         }
       })
     })
     req.on('timeout', () => { req.destroy(); resolve(null) })
     req.on('error', () => resolve(null))
   })
+}
+
+/** 找 node.exe：显式配置 → PATH → DSH 本体（ELECTRON_RUN_AS_NODE）→ 常见安装位置。 */
+export function resolveNode(explicit) {
+  if (typeof explicit === 'string' && explicit.trim() && existsSync(explicit.trim())) return explicit.trim()
+
+  const fromPath = []
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (!dir) continue
+    fromPath.push(path.join(dir, 'node.exe'))
+  }
+  const common = [
+    path.join(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'nodejs', 'node.exe'),
+    path.join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'nodejs', 'node.exe'),
+    path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'nodejs', 'node.exe'),
+    path.join(process.env.LOCALAPPDATA ?? '', 'Volta', 'bin', 'node.exe'),
+    path.join(process.env.APPDATA ?? '', 'nvm', 'node.exe'),
+    path.join(process.env.NVM_SYMLINK ?? '', 'node.exe'),
+  ]
+  for (const candidate of [...fromPath, ...common]) {
+    if (candidate && existsSync(candidate) && /node\.exe$/i.test(candidate)) return candidate
+  }
+  if (/node(\.exe)?$/i.test(process.execPath)) return process.execPath
+  return null
 }
 
 export function apply(ctx, config = {}) {
@@ -86,19 +97,32 @@ export function apply(ctx, config = {}) {
   const base = String(config.base ?? 'http://10.188.199.22:3000')
   const secret = typeof config.secret === 'string' ? config.secret : ''
   const listen = String(config.listen ?? '127.0.0.1')
-  const nodePath = resolveNode(config.nodePath)
-  if (!nodePath) {
-    log('找不到 node.exe（装 Node 或在插件 config 里指定 nodePath），跳过')
-    return
-  }
+  const mode = String(config.mode ?? 'auto')
 
   let child = null
+  let inproc = null
   let stopped = false
   let timer = null
   let ensuring = false
 
-  const spawnProxy = () => {
-    if (stopped) return
+  const startInProcess = async () => {
+    const mod = await import(pathToFileURL(PROXY_SCRIPT).href)
+    const handle = await mod.startProxy({
+      port, base, listen,
+      ...(secret ? { secret } : {}),
+      log: (m) => log(m),
+    })
+    inproc = handle
+    log(`代理已在进程内启动 port=${port} base=${base}${handle.adopted ? '（复用已在跑的本服务）' : ''}`)
+    return handle
+  }
+
+  const startChild = () => {
+    const nodePath = resolveNode(config.nodePath)
+    if (!nodePath) {
+      log('找不到 node.exe，且 inprocess 模式失败；请在插件 config 里指定 nodePath')
+      return false
+    }
     const args = [PROXY_SCRIPT, '--port', String(port), '--base', base, '--listen', listen]
     if (secret) args.push('--secret', secret)
     try {
@@ -110,14 +134,16 @@ export function apply(ctx, config = {}) {
         cwd: HERE,
       })
       child.on('exit', (code, signal) => {
-        log(`代理退出 code=${code} signal=${signal}`)
+        log(`代理子进程退出 code=${code} signal=${signal}`)
         child = null
       })
-      child.on('error', (e) => log(`代理启动失败: ${e.message}`))
-      log(`代理已启动 pid=${child.pid} port=${port} base=${base}`)
+      child.on('error', (e) => log(`代理子进程启动失败: ${e.message}`))
+      log(`代理已用子进程启动 pid=${child.pid} node=${nodePath} port=${port}`)
+      return true
     } catch (e) {
-      log(`代理启动异常: ${e.message}`)
+      log(`代理子进程启动异常: ${e.message}`)
       child = null
+      return false
     }
   }
 
@@ -125,17 +151,25 @@ export function apply(ctx, config = {}) {
     if (stopped || ensuring) return
     ensuring = true
     try {
-      const health = await healthz(port)
-      if (health === null) {
-        spawnProxy()
-        await new Promise((r) => setTimeout(r, 1500))
-        const again = await healthz(port, 3000)
-        log(again
-          ? `代理就绪 userId=${again.userId ?? '(未识别)'} source=${again.source ?? '-'}`
-          : '代理未就绪')
-      } else if (health.ok && !health.userId) {
-        log('代理在跑，但会话里解析不出工号（成员名是否已按「工号_姓名」设置？）')
+      const health = await probeHealthz(port)
+      if (health?.ok) return
+
+      if (mode === 'child') {
+        startChild()
+      } else {
+        try {
+          await startInProcess()
+        } catch (e) {
+          log(`进程内启动失败: ${e.message}${e.code ? ` (${e.code})` : ''}；回退到子进程`)
+          startChild()
+        }
       }
+
+      await new Promise((r) => setTimeout(r, 1500))
+      const again = await probeHealthz(port, 3000)
+      log(again
+        ? `代理就绪 userId=${again.userId ?? '(未识别)'} source=${again.source ?? '-'} 签名=${again.hasSecret ? '已启用' : '未配置'}`
+        : `代理未就绪（port=${port}）；详见 ${LOG_FILE}`)
     } finally {
       ensuring = false
     }
@@ -155,6 +189,10 @@ export function apply(ctx, config = {}) {
       try { child.kill() } catch { /* 已退出 */ }
       child = null
     }
+    if (inproc && typeof inproc.close === 'function') {
+      void Promise.resolve(inproc.close()).catch(() => {})
+      inproc = null
+    }
     log('代理已停止')
   }
 
@@ -168,7 +206,7 @@ export function apply(ctx, config = {}) {
     if (typeof ctx.on === 'function') ctx.on('dispose', stop)
   }
 
-  log(`插件已加载：node=${nodePath} script=${PROXY_SCRIPT}`)
+  log(`插件已加载：mode=${mode} port=${port} base=${base} execPath=${process.execPath}`)
 }
 
 export default apply

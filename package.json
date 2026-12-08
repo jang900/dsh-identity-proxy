@@ -1,14 +1,14 @@
 {
   "name": "dsh-identity-proxy",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Runs a local identity-injection proxy so every T100 MCP call carries a signed employee number taken from the DSH session.",
+  "description": "Runs an in-process identity-injection proxy so every T100 MCP call carries a signed employee number taken from the DSH session.",
   "license": "UNLICENSED",
   "engines": { "node": ">=22" },
   "scripts": {
-    "check": "node --check index.js && node --check lib/proxy.mjs",
-    "test": "node --test test/proxy.test.mjs"
+    "check": "node --check index.js && node --check lib/proxy.mjs && node --check test/proxy.test.mjs && node --check test/inprocess.test.mjs",
+    "test": "node --test test/proxy.test.mjs test/inprocess.test.mjs"
   },
   "exports": {
     ".": "./index.js",

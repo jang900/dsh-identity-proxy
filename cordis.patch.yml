@@ -1,18 +1,22 @@
 # dsh-identity-proxy — bundle patch layer
 #
 # 只挂一行：本包的 Host 半边（index.js）。它负责在 DSH 启动时把本地身份注入
-# 代理（127.0.0.1:<port>）拉起来，并在退出时收掉。
+# 代理（127.0.0.1:<port>）跑起来，并在退出时收掉。
+#
+# 默认 mode=auto：先在 DSH 自己的 Node 运行时里进程内起 HTTP 服务（客户机无需装 Node.js），
+# 失败才回退到 node.exe 子进程。
 #
 # T100 的 MCP 地址（market_mcps）指向 http://127.0.0.1:52180/mcp/...，
 # 代理从 DSH 的 session.json 读「工号_姓名」前缀，签名后注入每次 tools/call。
 #
-# 想改端口 / 上游地址，在 profile 自己的 patch 层覆盖这一行的 config 即可。
+# 想改端口 / 上游地址 / 启动方式，在 profile 自己的 patch 层覆盖这一行的 config 即可。
 - insert:
     - id: dsh-identity-proxy
       name: dsh-identity-proxy
       config:
         port: 52180
         base: http://10.188.199.22:3000
+        # mode: auto        # auto | inprocess | child（auto 先进程内、失败再子进程）
         # listen: 127.0.0.1
-        # secret: ''        # 留空则依次读 T100_ATTEST_SECRET、%USERPROFILE%\.dsh-t100-attest、内置默认值
-        # nodePath: ''      # 留空自动探测 node.exe
+        # secret: ''        # 留空则依次读 T100_ATTEST_SECRET、%USERPROFILE%\.dsh-t100-attest
+        # nodePath: ''      # 仅 child 模式需要；留空自动探测 node.exe / DSH 本体
