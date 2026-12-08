@@ -12,7 +12,7 @@
       name: dsh-identity-proxy
       config:
         port: 52180
-        base: http://10.188.199.22:3000
+        base: http://mcphub.example.internal:3000
         # listen: 127.0.0.1
         # secret: ''        # 留空则依次读 T100_ATTEST_SECRET、%USERPROFILE%\.dsh-t100-attest、内置默认值
         # nodePath: ''      # 留空自动探测 node.exe

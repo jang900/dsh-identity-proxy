@@ -83,7 +83,7 @@ export function apply(ctx, config = {}) {
   }
 
   const port = Number(config.port ?? 52180)
-  const base = String(config.base ?? 'http://10.188.199.22:3000')
+  const base = String(config.base ?? 'http://mcphub.example.internal:3000')
   const secret = typeof config.secret === 'string' ? config.secret : ''
   const listen = String(config.listen ?? '127.0.0.1')
   const nodePath = resolveNode(config.nodePath)

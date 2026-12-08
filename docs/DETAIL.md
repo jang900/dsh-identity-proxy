@@ -35,7 +35,7 @@ _dsh_attest = "<ts>.<HMAC-SHA256(secret, "00000|<ts>")>"
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `port` | `52180` | 代理监听端口 |
-| `base` | `http://10.188.199.22:3000` | 上游 MCPHub 地址，按请求路径原样转发 |
+| `base` | `http://mcphub.example.internal:3000` | 上游 MCPHub 地址，按请求路径原样转发 |
 | `listen` | `127.0.0.1` | 监听地址，保持回环即可 |
 | `secret` | 空 | 验签密钥；空则依次读环境变量 `T100_ATTEST_SECRET`、`%USERPROFILE%\.dsh-t100-attest`、内置默认值 |
 | `nodePath` | 空 | `node.exe` 绝对路径，空则自动探测 |
