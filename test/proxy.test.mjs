@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
+import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
@@ -171,4 +172,67 @@ test('上游不可达时返回 502 而不是挂死', async () => {
   const { status, json } = await proxy.post(callTool('t100_health_check', {}))
   assert.equal(status, 502)
   assert.match(json.error.message, /upstream unreachable/)
+})
+
+// ---------------------------------------------------------------- 提示文案
+
+/** 临时写一个会话文件，用来控制「工号能不能解析出来」。 */
+function sessionFile(user) {
+  const file = path.join(os.tmpdir(), `dsh-session-${process.pid}-${Math.random().toString(16).slice(2)}.json`)
+  fs.writeFileSync(file, JSON.stringify({ user }, 'utf8'), 'utf8')
+  return file
+}
+
+test('工号拿不到时：healthz 明说「已启动但工号没拿到」，且本地拒绝 tools/call', async () => {
+  const up = await startUpstream()
+  const session = sessionFile({ name: '王五', email: 'wq@colorful.cn' })
+  try {
+    const proxy = await startProxy(['--secret', SECRET, '--session', session, '--upstream', `http://127.0.0.1:${up.port}/mcp/t100_all`])
+
+    const health = await proxy.healthz()
+    assert.equal(health.ok, true, '代理本身是活的')
+    assert.equal(health.running, true)
+    assert.equal(health.status, 'no_employee_no')
+    assert.equal(health.userId, null, 'userId 必须显式是 null，不能整个字段消失')
+    assert.match(health.message, /已启动/, '要让人看出插件已启动')
+    assert.match(health.message, /工号没拿到/)
+    assert.match(health.message, /联系管理员/)
+
+    const { status, json } = await proxy.post(callTool('t100_query_material_docs', {}))
+    assert.equal(status, 200)
+    assert.equal(json.error.code, -32002)
+    assert.match(json.error.message, /工号没拿到/)
+    assert.equal(up.hits.length, 0, '没有身份的请求不能放给上游，否则用户只会看到晦涩的 need_user_id')
+  } finally {
+    await up.close()
+  }
+})
+
+test('工号识别正常时 healthz 报 ready，工具调用照常注入', async () => {
+  const session = sessionFile({ name: '01213_王五', email: 'wq@colorful.cn' })
+  const proxy = await startProxy(['--secret', SECRET, '--session', session])
+  const health = await proxy.healthz()
+  assert.equal(health.status, 'ready')
+  assert.equal(health.userId, '01213')
+  assert.match(health.message, /已启动，工号 01213 已识别/)
+  assert.match(health.message, /签名已启用/)
+})
+
+test('有工号但缺密钥时 healthz 报 no_secret，并指向管理员', async () => {
+  const session = sessionFile({ name: '01213_王五' })
+  const proxy = await startProxy(['--session', session])
+  const health = await proxy.healthz()
+  assert.equal(health.status, 'no_secret')
+  assert.equal(health.hasSecret, false)
+  assert.match(health.message, /已启动/)
+  assert.match(health.message, /缺少签名密钥/)
+})
+
+test('「未启动」的文案单独可复用，且与「已启动」措辞互斥', async () => {
+  const { notRunningMessage } = await import('../lib/messages.mjs')
+  const text = notRunningMessage(52180)
+  assert.match(text, /^dsh-identity-proxy 未启动/)
+  assert.match(text, /127\.0\.0\.1:52180/)
+  assert.match(text, /联系管理员/)
+  assert.ok(!text.includes('已启动'), '两种状态的文案不能混')
 })

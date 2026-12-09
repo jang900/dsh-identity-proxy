@@ -24,6 +24,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { describeStatus, notRunningMessage } from './lib/messages.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PROXY_SCRIPT = path.join(HERE, 'lib', 'proxy.mjs')
@@ -169,6 +170,7 @@ export function apply(ctx, config = {}) {
     const handle = await mod.startProxy({
       port, base, listen,
       ...(secret ? { secret } : {}),
+      ...(config.userId ? { userId: String(config.userId) } : {}),
       log: (m) => log(m),
     })
     inproc = handle
@@ -184,6 +186,7 @@ export function apply(ctx, config = {}) {
     }
     const args = [PROXY_SCRIPT, '--port', String(port), '--base', base, '--listen', listen]
     if (secret) args.push('--secret', secret)
+    if (config.userId) args.push('--userId', String(config.userId))
     try {
       const fd = openSync(LOG_FILE, 'a')
       child = spawn(nodePath, args, {
@@ -219,7 +222,7 @@ export function apply(ctx, config = {}) {
         secretSource = found.source
         log(secret
           ? `签名密钥来源=${secretSource}`
-          : '没有可用的签名密钥（config/env/文件/身份服务都没有），代理将不带签名')
+          : '没有可用的签名密钥（config/env/文件/身份服务都没有）：T100 会以「身份未经签名」拒绝，请联系管理员下发密钥')
       }
 
       if (mode === 'child') {
@@ -235,9 +238,12 @@ export function apply(ctx, config = {}) {
 
       await new Promise((r) => setTimeout(r, 1500))
       const again = await probeHealthz(port, 3000)
-      log(again
-        ? `代理就绪 userId=${again.userId ?? '(未识别)'} source=${again.source ?? '-'} 签名=${again.hasSecret ? '已启用' : '未配置'}`
-        : `代理未就绪（port=${port}）；详见 ${LOG_FILE}`)
+      if (again?.ok) {
+        // 直接沿用代理自己算出的状态文案，保证日志、healthz、工具报错三处说法一致
+        log(`dsh-identity-proxy ${again.message ?? `已启动，userId=${again.userId ?? '(未识别)'}`}`)
+      } else {
+        log(notRunningMessage(port))
+      }
     } finally {
       ensuring = false
     }
@@ -274,7 +280,7 @@ export function apply(ctx, config = {}) {
     if (typeof ctx.on === 'function') ctx.on('dispose', stop)
   }
 
-  log(`插件已加载：mode=${mode} port=${port} base=${base} execPath=${process.execPath}`)
+  log(`dsh-identity-proxy 插件已加载（插件自身正常，随后拉起代理）：mode=${mode} port=${port} base=${base} execPath=${process.execPath}`)
 }
 
 export default apply

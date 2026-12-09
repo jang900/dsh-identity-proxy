@@ -1,13 +1,15 @@
 {
   "name": "dsh-identity-proxy",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "description": "Runs an in-process identity-injection proxy so every T100 MCP call carries a signed employee number taken from the DSH session.",
   "license": "UNLICENSED",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
-    "check": "node --check index.js && node --check lib/proxy.mjs && node --check test/proxy.test.mjs && node --check test/inprocess.test.mjs && node --check test/secret.test.mjs",
+    "check": "node --check index.js && node --check lib/messages.mjs && node --check lib/proxy.mjs && node --check test/proxy.test.mjs && node --check test/inprocess.test.mjs && node --check test/secret.test.mjs",
     "test": "node --test test/proxy.test.mjs test/inprocess.test.mjs test/secret.test.mjs"
   },
   "exports": {
@@ -25,6 +27,8 @@
     "README.md"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" }
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
   }
 }
