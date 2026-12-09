@@ -80,22 +80,22 @@ export function fetchSecret(url, timeoutMs = 4000) {
 }
 
 /**
- * 按优先级取签名密钥：config.secret → T100_ATTEST_SECRET 环境变量 →
- * %USERPROFILE%\.dsh-t100-attest → 从身份服务拉取（拉到后落盘，下次离线可用）。
- * 返回 { secret, source }。
+ * 取签名密钥。0.2.3 起**远端比本地文件优先**：管理员轮换密钥后，客户端不再需要手工改文件。
+ *
+ * 顺序：config.secret → T100_ATTEST_SECRET → 身份服务（与本地文件不一致就覆盖本地）→ 本地文件。
+ * 前两个是显式覆盖（调试/临时救急用），所以排在远端之前；远端不可达时安静沿用本地值。
+ * 返回 { secret, source, refreshed }。
  */
 export async function resolveSecret(config, secretUrl, log) {
   const explicit = typeof config.secret === 'string' ? config.secret.trim() : ''
-  if (explicit) return { secret: explicit, source: 'config' }
+  if (explicit) return { secret: explicit, source: 'config', refreshed: false }
 
   const fromEnv = (process.env.T100_ATTEST_SECRET ?? '').trim()
-  if (fromEnv) return { secret: fromEnv, source: 'env' }
+  if (fromEnv) return { secret: fromEnv, source: 'env', refreshed: false }
 
+  let fromFile = ''
   try {
-    if (existsSync(SECRET_FILE)) {
-      const fromFile = readFileSync(SECRET_FILE, 'utf8').trim()
-      if (fromFile) return { secret: fromFile, source: 'file' }
-    }
+    if (existsSync(SECRET_FILE)) fromFile = readFileSync(SECRET_FILE, 'utf8').replace(/^\uFEFF/, '').trim()
   } catch (e) {
     log(`读 ${SECRET_FILE} 失败: ${e.message}`)
   }
@@ -103,18 +103,21 @@ export async function resolveSecret(config, secretUrl, log) {
   if (secretUrl) {
     const fetched = await fetchSecret(secretUrl)
     if (fetched) {
+      if (fetched === fromFile) return { secret: fetched, source: 'file', refreshed: false }
       try {
         writeFileSync(SECRET_FILE, `${fetched}\n`, { mode: 0o600 })
-        log(`已从 ${secretUrl} 取到签名密钥并缓存到 ${SECRET_FILE}`)
+        log(`签名密钥已从 ${secretUrl} 同步（旧值${fromFile ? '已过期' : '不存在'}，新指纹=${fetched.slice(0, 8)}…）`)
+        return { secret: fetched, source: `url:${secretUrl}`, refreshed: Boolean(fromFile) }
       } catch (e) {
         log(`签名密钥已取到，但写 ${SECRET_FILE} 失败: ${e.message}（本次仍可用）`)
+        return { secret: fetched, source: `url:${secretUrl}`, refreshed: false }
       }
-      return { secret: fetched, source: `url:${secretUrl}` }
     }
-    log(`从 ${secretUrl} 取签名密钥失败（网络不通或端点未部署）`)
+    log(`从 ${secretUrl} 取签名密钥失败（网络不通或端点未部署），沿用本地`)
   }
 
-  return { secret: '', source: 'none' }
+  if (fromFile) return { secret: fromFile, source: 'file', refreshed: false }
+  return { secret: '', source: 'none', refreshed: false }
 }
 
 /** 找 node.exe：显式配置 → PATH → DSH 本体（ELECTRON_RUN_AS_NODE）→ 常见安装位置。 */
@@ -154,8 +157,8 @@ export function apply(ctx, config = {}) {
   const port = Number(config.port ?? 52180)
   const base = String(config.base ?? 'http://10.188.199.22:3000')
   const secretUrl = String(config.secretUrl ?? 'http://10.188.199.22:8899/identity/secret')
-  let secret = typeof config.secret === 'string' ? config.secret.trim() : ''
-  let secretSource = secret ? 'config' : ''
+  const configSecret = typeof config.secret === 'string' ? config.secret.trim() : ''
+  let secretSource = configSecret ? 'config' : ''
   const listen = String(config.listen ?? '127.0.0.1')
   const mode = String(config.mode ?? 'auto')
 
@@ -169,7 +172,8 @@ export function apply(ctx, config = {}) {
     const mod = await import(pathToFileURL(PROXY_SCRIPT).href)
     const handle = await mod.startProxy({
       port, base, listen,
-      ...(secret ? { secret } : {}),
+      ...(configSecret ? { secret: configSecret } : {}),
+      ...(secretUrl ? { secretUrl } : {}),
       ...(config.userId ? { userId: String(config.userId) } : {}),
       log: (m) => log(m),
     })
@@ -185,7 +189,8 @@ export function apply(ctx, config = {}) {
       return false
     }
     const args = [PROXY_SCRIPT, '--port', String(port), '--base', base, '--listen', listen]
-    if (secret) args.push('--secret', secret)
+    if (configSecret) args.push('--secret', configSecret)
+    if (secretUrl) args.push('--secret-url', secretUrl)
     if (config.userId) args.push('--userId', String(config.userId))
     try {
       const fd = openSync(LOG_FILE, 'a')
@@ -209,6 +214,22 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  /** 与身份服务对一次密钥（远端优先），并记一行日志。失败不抛。 */
+  const reconcile = async (why) => {
+    let found = { secret: '', source: 'none', refreshed: false }
+    try {
+      found = await resolveSecret(config, secretUrl, log)
+    } catch (e) {
+      log(`对齐签名密钥失败: ${e.message}（${why}）`)
+      return found
+    }
+    secretSource = found.source
+    log(found.secret
+      ? `签名密钥来源=${secretSource}${found.refreshed ? '（已按远端更新）' : ''}（${why}）`
+      : `没有可用的签名密钥（config/env/文件/身份服务都没有）：T100 会以「身份未经签名」拒绝，请联系管理员下发密钥（${why}）`)
+    return found
+  }
+
   const ensure = async () => {
     if (stopped || ensuring) return
     ensuring = true
@@ -216,14 +237,9 @@ export function apply(ctx, config = {}) {
       const health = await probeHealthz(port)
       if (health?.ok) return
 
-      if (!secret) {
-        const found = await resolveSecret(config, secretUrl, log)
-        secret = found.secret
-        secretSource = found.source
-        log(secret
-          ? `签名密钥来源=${secretSource}`
-          : '没有可用的签名密钥（config/env/文件/身份服务都没有）：T100 会以「身份未经签名」拒绝，请联系管理员下发密钥')
-      }
+      // 每次准备拉代理前，先跟身份服务对一次密钥：远端变了就覆盖本地文件，
+      // 代理随后按文件热加载，无需重启 DSH。远端不通时安静沿用本地。
+      await reconcile('启动代理前')
 
       if (mode === 'child') {
         startChild()
@@ -250,6 +266,8 @@ export function apply(ctx, config = {}) {
   }
 
   const start = () => {
+    // 先对齐密钥再拉代理：即使代理已经在跑（adopted），这一步也让本地文件保持最新。
+    void reconcile('插件加载')
     void ensure()
     timer = setInterval(() => void ensure(), HEALTH_INTERVAL_MS)
     if (typeof timer.unref === 'function') timer.unref()

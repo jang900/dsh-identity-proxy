@@ -18,6 +18,6 @@
         base: http://10.188.199.22:3000
         # mode: auto        # auto | inprocess | child（auto 先进程内、失败再子进程）
         # listen: 127.0.0.1
-        # secret: ''        # 留空则依次读 T100_ATTEST_SECRET、%USERPROFILE%\.dsh-t100-attest、身份服务
-        # secretUrl: http://10.188.199.22:8899/identity/secret   # 前三处都没有时从这里拉取（拉取成功后落盘缓存）
+        # secret: ''        # 显式密钥（调试/救急用）；留空则依次读 T100_ATTEST_SECRET、身份服务、.dsh-t100-attest
+        # secretUrl: http://10.188.199.22:8899/identity/secret   # 身份服务：与本地不一致即覆盖本地；签名失败时用它重试（0.2.3）
         # nodePath: ''      # 仅 child 模式需要；留空自动探测 node.exe / DSH 本体

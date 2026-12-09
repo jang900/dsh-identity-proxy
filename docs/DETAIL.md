@@ -46,6 +46,7 @@ _dsh_attest = "<ts>.<HMAC-SHA256(secret, "00000|<ts>")>"
 - **代理必须跑起来**：它没启动时，所有 T100 MCP 调用都会因为「身份未经签名」被拒——这是刻意设计，宁可不可用也不接受无签名身份。
 - 签名密钥是共享的、且本机可读，因此能防「对话里随口声称的身份」，防不住拿到本机管理员权限后手工伪造。
 - 只覆盖 `tools/call` 的 `arguments`，`tools/list` 等只读方法原样透传。
+- SSE 流式响应不做重试（无法在不破坏流的前提下回看内容），只对普通 JSON 响应判断是否为「签名失效」。
 ## 启动方式（0.2.0 起）
 
 `config.mode` 三选一，默认 `auto`：
@@ -58,3 +59,14 @@ _dsh_attest = "<ts>.<HMAC-SHA256(secret, "00000|<ts>")>"
 
 进程内模式的代价：代理与 DSH 共享事件循环（代理只做转发和 HMAC，开销可忽略）；DSH 退出时代理随进程结束。
 端口已被同一代理占用（healthz 正常）时不会报错，直接复用。
+
+## 密钥新鲜度（0.2.3 起）
+
+| 时机 | 动作 |
+|---|---|
+| 插件加载 | 先与 `secretUrl` 对指纹，远端不同就覆盖 `%USERPROFILE%\.dsh-t100-attest`，再拉代理 |
+| 每次签名前 | 按文件 mtime 热加载；管理员换密钥后不需要重启 DSH |
+| 上游回 `need_user_id` / `attest-mismatch` | 立即向 `secretUrl` 取新密钥、重签、重试一次 |
+| 远端不可达 | 静默沿用本地值，只在日志留一行 |
+
+`/healthz` 额外暴露 `secretSource`（`flag` / `env` / `file` / `remote` / `none`）、`secretFingerprint`（sha256 前 16 位）、`secretUpdatedAt`、`secretSyncError`。
